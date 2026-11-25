@@ -26,6 +26,9 @@ class StreamManager:
         self.pipeline: Pipeline | None = None
         self._thread: threading.Thread | None = None
         self._running = False
+        # Her worker'ın kendi durdurma bayrağı: yeniden başlatmada eski worker (ör.
+        # hâlâ model yüklüyor) yenisinin `_running=True`'sunu görüp devam etmesin.
+        self._stop_evt: threading.Event | None = None
         self.source = None
         self.device = None
         self.bbox_overlay = True
@@ -33,6 +36,8 @@ class StreamManager:
         self._raw_jpeg: bytes | None = None
         self._annot_jpeg: bytes | None = None
         self._lock = threading.Lock()
+        # start/stop seri: eşzamanlı iki /stream/start isteği iç içe geçmesin.
+        self._lifecycle = threading.RLock()
         self.frame_count = 0
         self.fps_actual = 0.0
         self._event_queues: set[asyncio.Queue] = set()
@@ -131,6 +136,10 @@ class StreamManager:
         return self._running
 
     def start(self, source=None, device=None, bbox_overlay=True) -> None:
+        with self._lifecycle:
+            self._start(source, device, bbox_overlay)
+
+    def _start(self, source, device, bbox_overlay) -> None:
         self.stop()
         self.source = source if source not in (None, "") else resolve_source(self.cfg)
         self.device = device or self.cfg.get("runtime.device")
@@ -142,21 +151,36 @@ class StreamManager:
             # kaynağa bakar; aksi halde auto modu config'teki örnek videoya göre karar
             # verip gerçek kaynağı mock'ta işleyebiliyordu (CLI'daki D3'ün servis eşi).
             self.cfg.data.setdefault("runtime", {})["source"] = source
-        self._running = True
+        stop_evt = threading.Event()
+        with self._lock:
+            self._stop_evt = stop_evt
+            self._running = True
         self.started_at = time.time()
         # Pipeline (ağır model yüklemeleri: YOLO/EasyOCR ısınması) worker thread'inde
         # kurulur → sunucu başlangıcını ve /stream/start isteğini BLOKLAMAZ.
-        self._thread = threading.Thread(target=self._worker, daemon=True)
+        self._thread = threading.Thread(target=self._worker, args=(stop_evt,), daemon=True)
         self._thread.start()
         log.info("Stream başlatılıyor: source=%s device=%s", self.source, self.device)
 
     def stop(self) -> None:
-        self._running = False
-        if self._thread:
-            self._thread.join(timeout=2.0)
-            self._thread = None
-        self.pipeline = None
-        self.frame_count = 0
+        with self._lifecycle:
+            with self._lock:
+                self._running = False
+                if self._stop_evt is not None:
+                    self._stop_evt.set()
+                self.pipeline = None
+            if self._thread:
+                # Model yüklemesi 2 sn'den uzun sürebilir; join zaman aşımına uğrasa da
+                # eski worker kendi bayrağını görüp hiçbir paylaşımlı alana yazmadan çıkar.
+                self._thread.join(timeout=2.0)
+                self._thread = None
+            self.frame_count = 0
+
+    def _finish(self, stop_evt: threading.Event) -> None:
+        """Worker çıkışı: `running`'i yalnız hâlâ GÜNCEL worker ise düşür."""
+        with self._lock:
+            if self._stop_evt is stop_evt:
+                self._running = False
 
     # --- kaynak açma / yeniden bağlanma (HW-001) --------------------------- #
     def _open_capture(self, src):
@@ -185,7 +209,7 @@ class StreamManager:
                         pass
         return cap
 
-    def _reconnect(self, cap, src, attempt: int):
+    def _reconnect(self, cap, src, attempt: int, stop_evt: threading.Event | None = None):
         """Canlı kamera koptuğunda cap'i kapatıp yeniden açmayı dener.
 
         Üstel backoff (reconnect_backoff·2^(attempt-1), max ile sınırlı) bekler.
@@ -206,13 +230,17 @@ class StreamManager:
             self._max_reconnect,
             wait,
         )
+
+        def alive() -> bool:
+            return self._running and not (stop_evt is not None and stop_evt.is_set())
+
         # Backoff'u parça parça bekle ki stop() çağrısına hızlı tepki verelim.
         slept = 0.0
-        while slept < wait and self._running:
+        while slept < wait and alive():
             step = min(0.1, wait - slept)
             time.sleep(step)
             slept += step
-        if not self._running:
+        if not alive():
             return None
         new_cap = self._open_capture(src)
         if new_cap is not None and new_cap.isOpened():
@@ -226,30 +254,38 @@ class StreamManager:
         return None
 
     # --- arka plan worker -------------------------------------------------- #
-    def _worker(self) -> None:
+    def _worker(self, stop_evt: threading.Event | None = None) -> None:
+        if stop_evt is None:  # doğrudan çağrı (testler): bu worker'ı güncel say
+            stop_evt = threading.Event()
+            with self._lock:
+                self._stop_evt = stop_evt
+        source = self.source
         # Ağır model yüklemeleri burada (arka planda) yapılır → başlangıcı bloklamaz.
         try:
-            self.pipeline = Pipeline(self.cfg)
+            pipe = Pipeline(self.cfg)
             # Hot path mikro-opt: abone YOKKEN (yaygın "dashboard yalnız MJPEG" durumu)
             # kare başına pydantic model_dump()/fan-out yapma. Abone varken davranış
             # birebir aynı. model_dump yalnızca gerçekten gönderilecekse hesaplanır.
-            self.pipeline.emitter.on_event(self._emit_event)
-            self.pipeline.emitter.on_annotation(self._emit_annotation)
+            pipe.emitter.on_event(self._emit_event)
+            pipe.emitter.on_annotation(self._emit_annotation)
         except Exception:  # noqa: BLE001 - model/ağırlık hatası → akışı temiz durdur
             log.exception("Pipeline kurulamadı — stream durduruluyor")
-            self._running = False
+            self._finish(stop_evt)
             return
+        with self._lock:
+            if stop_evt.is_set():  # kurulum sürerken durduruldu / yeniden başlatıldı
+                return
+            self.pipeline = pipe
 
-        src = self.source
-        src = int(src) if isinstance(src, str) and src.isdigit() else src
+        src = int(source) if isinstance(source, str) and source.isdigit() else source
         cap = self._open_capture(src)
         if cap is None or not cap.isOpened():
-            log.error("Kaynak açılamadı: %s", self.source)
-            self._running = False
+            log.error("Kaynak açılamadı: %s", source)
+            self._finish(stop_evt)
             return
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-        self.pipeline.fps = fps
-        self.pipeline.speed.fps = fps
+        pipe.fps = fps
+        pipe.speed.fps = fps
         is_file = isinstance(src, str)
         delay = 1.0 / fps if fps > 0 else 0.033
         # HW-001: canlı kamera (dosya değil) kopabilir/timeout verebilir; ardışık
@@ -258,7 +294,7 @@ class StreamManager:
         read_fail = 0
         i, t0, errors = 0, time.time(), 0
         try:
-            while self._running:
+            while not stop_evt.is_set():
                 ok, frame = cap.read()
                 if not ok:
                     if is_file:  # dosya bitti → başa sar (sürekli demo döngüsü)
@@ -267,7 +303,7 @@ class StreamManager:
                         continue
                     # Canlı kamera: kopma/timeout → yeniden bağlanmayı dene.
                     read_fail += 1
-                    new_cap = self._reconnect(cap, src, read_fail)
+                    new_cap = self._reconnect(cap, src, read_fail, stop_evt)
                     if new_cap is not None:
                         cap = new_cap
                         read_fail = 0
@@ -285,13 +321,17 @@ class StreamManager:
                 ok_raw, raw = cv2.imencode(".jpg", frame)
                 if ok_raw:
                     with self._lock:
+                        if stop_evt.is_set():
+                            break
                         self._raw_jpeg = raw.tobytes()
                 # Tek bir karenin hatası tüm akışı düşürmesin (robustluk).
                 try:
-                    anno, _events = self.pipeline.process_frame(frame, i)
+                    anno, _events = pipe.process_frame(frame, i)
                     ok_an, annot = cv2.imencode(".jpg", self._draw(frame, anno))
                     if ok_an:
                         with self._lock:
+                            if stop_evt.is_set():
+                                break
                             self._annot_jpeg = annot.tobytes()
                     errors = 0
                 except Exception:  # noqa: BLE001
@@ -301,6 +341,8 @@ class StreamManager:
                         log.error("Ardışık 30 kare işleme hatası — stream durduruluyor")
                         break
                 with self._lock:
+                    if stop_evt.is_set():
+                        break
                     self.frame_count = i
                 i += 1
                 if i % 30 == 0:
@@ -310,7 +352,7 @@ class StreamManager:
                 time.sleep(delay)
         finally:
             cap.release()
-            self._running = False
+            self._finish(stop_evt)
             log.info("Stream worker durdu (%d kare)", i)
 
     @staticmethod
