@@ -23,6 +23,18 @@ from roadguard.pipeline import Pipeline
 log = logging.getLogger("roadguard.eval")
 
 
+def is_live_source(source) -> bool:
+    """Kamera indeksi (``0``/``"0"``) ya da akış URL'si (``rtsp://``, ``http://`` …) mi?
+
+    Eval yalnız sonlu bir video dosyasıyla anlamlıdır: ``_run`` döngüsü
+    ``cap.read()`` False dönene dek koşar ve canlı kaynakta bu hiç olmaz.
+    """
+    if isinstance(source, int):
+        return True
+    s = str(source).strip()
+    return s.isdigit() or "://" in s
+
+
 def _run(cfg, source, scale: float = 1.0) -> dict:
     pipe = Pipeline(cfg)
     src = int(source) if isinstance(source, str) and source.isdigit() else source
@@ -77,6 +89,8 @@ def _run(cfg, source, scale: float = 1.0) -> dict:
 def run_eval(
     cfg, source, ground_truth, qod_comparison: bool = True, output_dir: str = "eval_results"
 ) -> dict:
+    if is_live_source(source):
+        raise ValueError(f"Eval yalnız video dosyasıyla çalışır (kamera/akış değil): {source}")
     gt_path = Path(ground_truth)
     gt = json.loads(gt_path.read_text(encoding="utf-8")) if gt_path.exists() else {"frames": []}
 
