@@ -183,7 +183,10 @@ def test_eval_run_queued_echo_and_job_writes_results(client, monkeypatch):
         "qod_comparison": True,
     }
     # Background _job request response sonrası çalıştı → eval_results yazıldı.
-    assert captured["args"] == ("vid.mp4", "gt.json", True)
+    # Echo ham deger; harness'a ROOT'a sabitlenmis yol gider (CWD'ye degil).
+    from roadguard.config import ROOT
+
+    assert captured["args"] == (str(ROOT / "vid.mp4"), str(ROOT / "gt.json"), True)
     res = client.get("/eval/results").json()
     assert res.get("from_fake") is True and res["status"] == "ok"
     # eval_mod referansı kullanılıyor (import lint'i için).

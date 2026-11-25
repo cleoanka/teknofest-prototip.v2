@@ -16,6 +16,7 @@ import cv2
 
 from roadguard.config import load_config, resolve_source
 from roadguard.pipeline import Pipeline
+from services.inference_api.security import anchored_path
 
 log = logging.getLogger("roadguard.api.stream")
 
@@ -277,7 +278,8 @@ class StreamManager:
                 return
             self.pipeline = pipe
 
-        src = int(source) if isinstance(source, str) and source.isdigit() else source
+        # Goreli dosya yolu ROOT'a gore dogrulandi → ROOT'a gore ac (CWD'ye degil).
+        src = int(source) if isinstance(source, str) and source.isdigit() else anchored_path(source)
         cap = self._open_capture(src)
         if cap is None or not cap.isOpened():
             log.error("Kaynak açılamadı: %s", source)

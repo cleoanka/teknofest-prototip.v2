@@ -23,6 +23,7 @@ import types  # noqa: E402
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from roadguard.config import ROOT  # noqa: E402
 from services.inference_api.main import create_app  # noqa: E402
 
 
@@ -91,11 +92,11 @@ def test_eval_run_second_post_while_running_is_409(client, monkeypatch):
         release.set()
         t.join(10)
     assert first["r"].status_code == 200 and first["r"].json()["status"] == "queued"
-    assert calls == ["a.mp4"]  # ikinci pipeline hiç başlamadı
+    assert calls == [str(ROOT / "a.mp4")]  # ikinci pipeline hiç başlamadı
     # İş bitti → kilit serbest; yeni POST yine kabul edilir.
     r3 = client.post("/eval/run", json={"source": "c.mp4"})
     assert r3.status_code == 200 and r3.json()["status"] == "queued"
-    assert calls == ["a.mp4", "c.mp4"]
+    assert calls == [str(ROOT / "a.mp4"), str(ROOT / "c.mp4")]
 
 
 def test_eval_run_lock_released_after_harness_error(client, monkeypatch):

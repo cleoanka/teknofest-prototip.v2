@@ -15,7 +15,12 @@ from fastapi.responses import PlainTextResponse
 
 from roadguard.eval.harness import is_live_source
 from services.inference_api.models import EvalRunRequest
-from services.inference_api.security import resolve_ground_truth, validate_source, verify_token
+from services.inference_api.security import (
+    anchored_path,
+    resolve_ground_truth,
+    validate_source,
+    verify_token,
+)
 
 router = APIRouter(tags=["eval"])
 log = logging.getLogger("roadguard.api.eval")
@@ -72,8 +77,9 @@ def eval_run(
         try:
             from roadguard.eval.harness import run_eval  # M9
 
+            # Goreli yollar ROOT'a gore dogrulandi → ROOT'a gore ac (CWD'ye degil).
             request.app.state.eval_results = run_eval(
-                sm.cfg, source, gt, qod_comparison=req.qod_comparison
+                sm.cfg, anchored_path(source), anchored_path(gt), qod_comparison=req.qod_comparison
             )
             log.info("Eval tamamlandı.")
         except Exception as e:  # noqa: BLE001

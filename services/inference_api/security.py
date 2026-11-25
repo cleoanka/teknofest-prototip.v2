@@ -187,6 +187,23 @@ def resolve_ground_truth(ground_truth):
     return ground_truth
 
 
+def anchored_path(value):
+    """Dogrulanmis goreli dosya yolunu ROOT'a sabitle (acma tarafi icin).
+
+    ``validate_source``/``resolve_ground_truth`` goreli yolu ROOT'a gore dogrular;
+    cv2.VideoCapture/Path.read_text ise CWD'ye gore acar. Sunucu ROOT disindaki bir
+    CWD'den baslatilirsa ``etc/passwd`` gibi ``..`` icermeyen bir yol ROOT altinda
+    dogrulanip CWD altinda acilirdi (guard bypass). Kamera indeksi, URL, mutlak yol
+    ve None aynen doner; API echo'su ham degeri kullanmaya devam eder.
+    """
+    if not isinstance(value, str):
+        return value
+    s = value.strip()
+    if not s or s.isdigit() or "://" in s or Path(s).is_absolute():
+        return value
+    return str(ROOT / s)
+
+
 def _resolves_inside(s: str, base: Path) -> bool:
     """``s`` (goreli → ROOT'a, mutlak → kendi) ``base`` altina resolve oluyor mu."""
     p = Path(s)

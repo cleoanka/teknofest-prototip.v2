@@ -170,3 +170,75 @@ def test_gt_inside_data_dir_accepted(client, monkeypatch):
     r = client.post("/eval/run", json={"ground_truth": "data/samples/ornek_gt.json"})
     assert r.status_code == 200
     assert r.json()["status"] == "queued"
+
+
+# --------------------------------------------------------------------------- #
+# Dogrulama/acma tutarliligi: goreli yol ROOT'a gore dogrulanir, ROOT'a gore acilir
+# --------------------------------------------------------------------------- #
+
+
+def test_anchored_path_anchors_relative_to_root_only():
+    from roadguard.config import ROOT
+    from services.inference_api.security import anchored_path
+
+    assert anchored_path("data/samples/x.mp4") == str(ROOT / "data/samples/x.mp4")
+    assert anchored_path("etc/passwd") == str(ROOT / "etc/passwd")
+    # Kamera indeksi, URL, mutlak yol, int ve None aynen doner.
+    for v in ("0", "12", "rtsp://cam/live", str(ROOT / "a.mp4"), 3, None):
+        assert anchored_path(v) == v
+
+
+def test_eval_run_opens_relative_paths_under_root_not_cwd(client, monkeypatch, tmp_path):
+    """Sunucu ROOT disi bir CWD'de iken ``..`` icermeyen goreli yol (or. 'etc/passwd')
+    ROOT altinda dogrulanip CWD altinda acilmamali (guard bypass)."""
+    import roadguard.eval.harness as harness
+    from roadguard.config import ROOT
+
+    seen = {}
+
+    def _fake_run_eval(cfg, source, ground_truth, qod_comparison=True):
+        seen["source"], seen["gt"] = source, ground_truth
+        return {"status": "ok"}
+
+    monkeypatch.setattr(harness, "run_eval", _fake_run_eval)
+    monkeypatch.chdir(tmp_path)
+    r = client.post("/eval/run", json={"source": "etc/x.mp4", "ground_truth": "etc/passwd"})
+    assert r.status_code == 200
+    # API echo'su ham deger (sozlesme), acma tarafi ROOT'a sabitli.
+    assert r.json()["source"] == "etc/x.mp4" and r.json()["ground_truth"] == "etc/passwd"
+    assert seen == {"source": str(ROOT / "etc/x.mp4"), "gt": str(ROOT / "etc/passwd")}
+
+
+def test_eval_run_traversal_still_rejected(client):
+    for bad in ("../../etc/passwd", "/etc/passwd", "data/../../x.json"):
+        r = client.post("/eval/run", json={"ground_truth": bad})
+        assert r.status_code == 400, bad
+        assert "etc" not in r.json()["detail"]  # girdi/sunucu yolu sizdirmaz
+    r = client.post("/stream/start", json={"source": "../../etc/passwd"})
+    assert r.status_code == 400
+
+
+def test_stream_worker_opens_relative_source_under_root(monkeypatch, tmp_path):
+    from roadguard.config import ROOT, load_config
+    from services.inference_api.state import StreamManager
+
+    monkeypatch.setattr("services.inference_api.state.Pipeline", lambda cfg: _NoopPipeline())
+    sm = StreamManager(load_config())
+    opened = []
+    monkeypatch.setattr(sm, "_open_capture", lambda src: opened.append(src))
+    monkeypatch.chdir(tmp_path)
+    sm.source = "etc/x.mp4"
+    sm._worker()
+    assert opened == [str(ROOT / "etc/x.mp4")]
+    assert sm.status()["source"] == "etc/x.mp4"  # status ham degeri gosterir
+
+
+class _NoopPipeline:
+    def __init__(self):
+        import types
+
+        self.emitter = types.SimpleNamespace(
+            on_event=lambda *a: None, on_annotation=lambda *a: None
+        )
+        self.acc = types.SimpleNamespace(active_tracks=lambda: [])
+        self.qod = types.SimpleNamespace(active_sessions=lambda: [])
