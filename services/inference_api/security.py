@@ -136,7 +136,8 @@ def validate_source(source):
     (``ROADGUARD_ALLOW_NET_SOURCE`` set ise ``http(s)/rtmp/rtp`` acilir).
 
     Dogrulama gecerse girdi DEGISTIRILMEDEN dondurulur (API sozlesmesi: echo ve
-    StreamManager.start/run_eval argumanlari ham deger kalir). None/bos → None.
+    StreamManager.start argumani ham deger kalir; acma tarafi goreli yolu
+    ``anchored_path`` ile ROOT'a sabitler). None/bos → None.
     Gecersiz → HTTP 400.
     """
     if source in (None, ""):
