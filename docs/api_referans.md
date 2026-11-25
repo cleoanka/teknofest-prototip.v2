@@ -195,6 +195,8 @@ curl -s localhost:8080/tracks/1/history
 
 #### `POST /eval/run`
 QoD A/B harness başlat (arka plan). Body: `{source?, ground_truth?, qod_comparison?}`.
+Kaynak video dosyası olmalı: kamera indeksi / akış URL'si (`rtsp://` …) → **400**.
+Aynı anda tek eval: biri çalışırken gelen istek → **409** (bitince tekrar deneyin).
 ```bash
 curl -s -X POST localhost:8080/eval/run -H 'content-type: application/json' \
   -d '{"qod_comparison":true}'
