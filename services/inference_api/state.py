@@ -298,8 +298,9 @@ class StreamManager:
                 ok, frame = cap.read()
                 if not ok:
                     if is_file:  # dosya bitti → başa sar (sürekli demo döngüsü)
+                        # Kare indeksi SIFIRLANMAZ: pipeline zamanı (now=idx/fps; QoD
+                        # saati, track prune, driver_lock/plate frame_idx) monoton kalmalı.
                         cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                        i = 0
                         continue
                     # Canlı kamera: kopma/timeout → yeniden bağlanmayı dene.
                     read_fail += 1

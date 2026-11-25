@@ -1,5 +1,5 @@
-"""StreamManager worker yaşam döngüsü: yeniden başlatma (start → start)
-yarışında tek worker.
+"""StreamManager worker yaşam döngüsü: başa sarmada monoton kare indeksi ve
+yeniden başlatma (start → start) yarışında tek worker.
 
 Ağır model yüklenmez (Pipeline sahte); kaynak, tmp_path'e cv2.VideoWriter ile
 yazılan 5 karelik sentetik videodur (kamera / gerçek görüntü yok).
@@ -60,6 +60,25 @@ def _wait_until(cond, timeout: float) -> bool:
             return True
         time.sleep(0.02)
     return cond()
+
+
+def test_file_rewind_keeps_frame_index_monotonic(monkeypatch, tmp_path):
+    """Dosya bitip başa sarınca process_frame'e verilen idx geri gitmemeli
+    (eski kod i=0 yapıyordu → [0..4, 0, 1, ...]; QoD saati/prune geri akıyordu)."""
+    src = _synthetic_video(tmp_path / "synthetic.avi", n_frames=5)
+    calls: list = []
+    monkeypatch.setattr("services.inference_api.state.Pipeline", _fake_pipeline_cls(calls))
+
+    sm = StreamManager(load_config())
+    try:
+        sm.start(source=src, bbox_overlay=False)
+        assert _wait_until(lambda: len(calls) >= 12, timeout=15.0), calls
+    finally:
+        sm.stop()
+
+    idxs = [i for _, i in calls]
+    assert len(idxs) >= 12  # en az iki tam döngü + başa sarma
+    assert all(b > a for a, b in zip(idxs[:-1], idxs[1:], strict=True)), idxs
 
 
 def test_restart_while_pipeline_loading_runs_single_worker(monkeypatch, tmp_path):
